@@ -15,6 +15,8 @@ A free, browser-based writing studio with a compact charcoal workspace. Rewritin
 
 ## Browser language model
 
+For a document or selection with at least 12 editable words, output with less than 5% wording change is rejected before optional typos are applied. The previous result stays intact, and the error suggests Auto mode or a different brief. This prevents unchanged text being presented as a completed rewrite; it does not prove factual or stylistic quality.
+
 The Browser AI engine uses WebLLM 0.2.86 in a dedicated worker with Qwen3 4B or 8B quantized weights. The selected engine and model persist across visits; refreshes and unloading never silently select phrase editing. Model files download only after clicking **Download & load Qwen3**, from Hugging Face and MLC GitHub. Cached weights may survive reloads; loading a model is always explicit. Inference and drafts stay in the browser. No API key or AI service connection is needed.
 
 Deep rewrite requests new sentence openings, clause order, and rhythm from the source meaning. Balanced rewriting keeps more useful wording. Automatic mode allows at most one extra attempt per section for a near-copy or invalid draft; substantial rewrites can finish in one pass even when their opening words match. One-pass mode makes one model call per section and still rejects invalid output. A valid first draft survives an invalid retry. Reconstruction instructions follow JSON-quoted source in the user message. The displayed Editable wording changed figure compares editable words; it is neither a detector score nor a guarantee of fidelity. Protected text is excluded. Retained wording or sentence openings are disclosed instead of claiming a successful transformation.
