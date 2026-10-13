@@ -465,24 +465,20 @@ test('an unchanged draft receives one targeted retry and returns the stronger co
   assert.ok(progress.length > 0);
 });
 
-test('repeated unchanged output is bounded to one retry and honestly reported as weak', async () => {
+test('repeated unchanged output is bounded to one retry and rejected instead of becoming a new result', async () => {
   const fixture = modelFixture(request => userSegment(request));
-  const result = await fixture.run(longSource);
+  await assert.rejects(fixture.run(longSource), /change|similar|unchanged/i);
   assert.equal(fixture.requests.length, 2);
-  assert.equal(result.text, longSource);
-  assert.equal(result.quality.retriedSections, 1);
-  assert.equal(result.quality.weakSections, 1);
-  assert.equal(result.quality.changedPercent, 0);
 });
 
 test('a malformed retry preserves the valid first draft instead of losing protected facts', async () => {
   const source = longSource + ' The report includes 42 participants.';
   const fixture = modelFixture((request, number) => number === 1
-    ? userSegment(request).replace('carefully', 'closely')
+    ? userSegment(request).replace('carefully', 'closely').replace('available', 'collected')
     : substantialRewrite + ' The report includes participants.');
   const result = await fixture.run(source);
   assert.equal(fixture.requests.length, 2);
-  assert.equal(result.text, source.replace('carefully', 'closely'));
+  assert.equal(result.text, source.replace('carefully', 'closely').replace('available', 'collected'));
   assert.equal(result.quality.retriedSections, 1);
   assert.equal(result.quality.weakSections, 1);
 });
@@ -496,11 +492,49 @@ test('balanced mode accepts meaningful light edits without the deep mode retry',
 });
 
 test('single-pass mode saves a valid weak draft without spending another model call', async () => {
-  const fixture = modelFixture(request => userSegment(request));
+  const fixture = modelFixture(request => userSegment(request).replace('carefully', 'closely').replace('available', 'collected'));
   const result = await fixture.run(longSource, { preferences: { ...preferences, retryMode: 'off' } });
   assert.equal(fixture.requests.length, 1);
-  assert.equal(result.text, longSource);
+  assert.equal(result.text, longSource.replace('carefully', 'closely').replace('available', 'collected'));
   assert.equal(result.quality.retriedSections, 0);
+  assert.equal(result.quality.weakSections, 1);
+});
+
+test('single-pass unchanged output is rejected after exactly one model call, even with optional typos enabled', async () => {
+  const fixture = modelFixture(request => userSegment(request));
+  await assert.rejects(fixture.run(longSource, { preferences: { ...preferences, retryMode: 'off', imperfections: true } }), /change|similar|unchanged/i);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('near-copy changes below five percent cannot pass the final rewrite quality guard', async () => {
+  const source = (longSource + ' ').repeat(3).trim();
+  const revised = source.replace('carefully', 'closely');
+  const metrics = advanced.wordingMetrics(source, revised);
+  assert.ok(metrics.changedPercent > 0 && metrics.changedPercent < 5);
+  for (const [retryMode, calls] of [['off', 1], ['auto', 2]]) {
+    const fixture = modelFixture(() => revised);
+    await assert.rejects(fixture.run(source, { preferences: { ...preferences, retryMode } }), /change|similar|unchanged/i);
+    assert.equal(fixture.requests.length, calls);
+  }
+});
+
+test('tiny unchanged selections remain valid because they lack enough editable prose for the quality threshold', async () => {
+  const source = longSource + ' Short chosen phrase. ' + longSource;
+  const selected = 'Short chosen phrase.';
+  const start = source.indexOf(selected);
+  const fixture = modelFixture(request => userSegment(request));
+  const result = await fixture.run(source, { selection: { start, end: start + selected.length } });
+  assert.equal(result.text, source);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('final quality evaluates the aggregate rewrite rather than rejecting every unchanged paragraph', async () => {
+  const source = longSource + '\n\n' + longSource;
+  const fixture = modelFixture((request, number) => number <= 2 ? userSegment(request) : substantialRewrite);
+  const result = await fixture.run(source);
+  assert.equal(fixture.requests.length, 3);
+  assert.equal(result.text, longSource + '\n\n' + substantialRewrite);
+  assert.ok(result.quality.changedPercent >= 5);
   assert.equal(result.quality.weakSections, 1);
 });
 
@@ -634,7 +668,7 @@ test('an unavailable model runtime is not retried as if it were a text validatio
 test('completion allowance accounts for the full wrapped user message, including task text', async () => {
   const source = (longSource + ' ').repeat(9).trim();
   const fixture = modelFixture(request => userSegment(request));
-  await fixture.run(source);
+  await assert.rejects(fixture.run(source), /change|similar|unchanged/i);
   assert.ok(fixture.requests.length >= 1);
   for (const request of fixture.requests) {
     const system = request.messages.find(message => message.role === 'system').content;
