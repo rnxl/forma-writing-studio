@@ -129,8 +129,17 @@ export class BrowserRewriter {
     combined+=chosen.text;previous=chosen.text;onProgress(++done,total,'Paragraph complete');
    }
    ensureActive();
+   const changedPercent=editableWordCount?weightedChanges/editableWordCount:0;
+   // Returning a copy as a completed rewrite replaces useful prior work. Check
+   // editable prose before optional typos so incidental variation cannot pass.
+   if(editableWordCount>=12&&changedPercent<5){
+    const suggestion=preferences.retryMode==='off'
+     ?'Turn on Auto under Extra rewrite pass, or adjust your writing brief.'
+     :'Try a different writing brief or rewrite a smaller selection.';
+    throw new Error(`The model made almost no wording changes, so no new rewrite was saved. ${suggestion}`);
+   }
    const altered=preferences.imperfections?addRareTypos(combined,seed):{text:combined,changes:[],seed,eligible:0};
-   return {text:restoreProtected(altered.text,plan),model:this.loadedModel,typos:altered.changes,seed,sections:total,quality:{changedPercent:editableWordCount?Math.round(weightedChanges/editableWordCount):0,retriedSections,sections:total,weakSections}};
+   return {text:restoreProtected(altered.text,plan),model:this.loadedModel,typos:altered.changes,seed,sections:total,quality:{changedPercent:Math.round(changedPercent),retriedSections,sections:total,weakSections}};
   }finally{
    // Closing a worker stream releases WebLLM's model lock. Bound cleanup so a
    // crashed or stalled worker cannot leave every subsequent rewrite blocked.
