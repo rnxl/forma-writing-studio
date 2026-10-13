@@ -1,0 +1,16 @@
+[
+  {
+    "id": "mitochondria",
+    "purpose": "Substantial rewriting with an exact protected quotation",
+    "source": "If you have ever taken a biology class, you have definitely heard the phrase **\"mitochondria is the powerhouse of the cell.\"** It is basically a meme at this point. Teachers love saying it, and students repeat it on tests without really thinking about what it means. But honestly, once you actually look at what these little guys do, they are kind of amazing. Without them, we literally would not be able to move, think, or even breathe.",
+    "protectedTerms": "mitochondria",
+    "review": ["Keeps the quoted phrase verbatim", "Rebuilds sentences beyond contractions", "Preserves the role of mitochondria and the classroom example", "Does not invent research or extra scientific facts"]
+  },
+  {
+    "id": "protected-facts",
+    "purpose": "Retain amounts, names, and uncertainty while changing the explanation",
+    "source": "In 2024, the Cedar team tested the process with 48 volunteers. The average wait fell from 12 minutes to 9 minutes. It is important to note that this was a small trial, and the team does not know whether the improvement will last. The report says \"more testing is needed\" [Cedar, 2024].",
+    "protectedTerms": "Cedar",
+    "review": ["Keeps 2024, 48, 12, and 9 with the correct relationships", "Keeps uncertainty and small-trial qualification", "Preserves quote and citation", "Makes no unsupported causal claim"]
+  }
+]
