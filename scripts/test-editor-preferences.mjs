@@ -16,6 +16,23 @@ test('partial older preferences retain recognized choices and fill newly added f
   });
 });
 
+test('new and invalid accent preferences default to graphite', () => {
+  assert.equal(defaultEditorPreferences.accent, 'graphite');
+  for (const accent of [undefined, null, '', 'unknown', 0, false, [], {}]) {
+    assert.equal(normalizeEditorPreferences({ accent }).accent, 'graphite');
+  }
+});
+
+test('every supported accent survives normalization without resetting saved editor choices', () => {
+  for (const accent of ['graphite', 'sage', 'blue', 'violet']) {
+    const saved = {
+      fontSize: 18, fontFamily: 'serif', density: 'compact', accent,
+      showInsights: true, focusMode: true,
+    };
+    assert.deepEqual(normalizeEditorPreferences(JSON.parse(JSON.stringify(saved))), saved);
+  }
+});
+
 test('valid appearance and focus preferences survive a JSON storage roundtrip', () => {
   const preferences = {
     fontSize: 17, fontFamily: 'mono', density: 'compact', accent: 'violet',

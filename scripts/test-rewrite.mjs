@@ -14,6 +14,8 @@ const compiled = ts.transpileModule(await readFile(runtimeUrl, 'utf8'), {
   `from ${JSON.stringify(new URL('../lib/advanced-writing.ts', import.meta.url).href)}`)
   .replace(/from\s+['"]\.\/browser-model-config['"]/g,
     `from ${JSON.stringify(new URL('../lib/browser-model-config.ts', import.meta.url).href)}`)
+  .replace(/from\s+['"]\.\/browser-model-client['"]/g,
+    `from ${JSON.stringify(new URL('../lib/browser-model-client.ts', import.meta.url).href)}`)
   .replace(/import\s+(\w+)\s+from\s+['"]\.\/model\.worker\?worker['"];?/g,
     'const $1 = class { constructor() { throw new Error("Model loading is outside the stream fixture"); } };');
 const { BrowserRewriter, browserModels } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
@@ -27,6 +29,7 @@ function modelFixture(respond) {
   runtime.loadedModel = browserModels[0].id;
   runtime.engine = {
     interruptGenerate() {},
+    dispose() {},
     async resetChat() { resetCalls++; },
     chat: { completions: { async create(request) {
       requests.push(request);
@@ -281,6 +284,7 @@ const documentCases = JSON.parse(await readFile(new URL('./rewrite-cases.json', 
 const mitochondriaCase = documentCases.find(example => example.id === 'mitochondria');
 const shallowMitochondria = `If you've ever taken a biology class, you've probably heard the phrase **"mitochondria is the powerhouse of the cell."** It's become a kind of meme these days. Teachers often use it, and students say it on tests without really understanding what it means. But honestly, once you actually see what these tiny creatures do, they're actually pretty impressive. Without them, we couldn't move, think, or even breathe.`;
 const shallowDuplicatePeriod = `If you've ever taken a biology class, you've probably heard the phrase **"mitochondria is the powerhouse of the cell."**. It's basically a meme these days. Teachers often say it, and students repeat it on tests without really understanding what it means. But once you actually look at what these little guys do, they're actually pretty impressive. Without them, we couldn't move, think, or even breathe.`;
+const shallowHighDifference = 'If you’ve ever taken a biology class, you’ve likely heard the phrase **"mitochondria is the powerhouse of the cell."** It’s become a common refrain, often used more as a memorization trick than a deep explanation. Teachers frequently repeat it, and students often regurgitate it on tests without fully grasping its significance. However, when you actually consider what these organelles do, they turn out to be quite remarkable. Without them, we’d be unable to move, think, or even breathe.';
 const restructuredMitochondria = `The classroom line **"mitochondria is the powerhouse of the cell."** is so familiar that it has become a meme: teachers say it, and students put it on tests, often without stopping to think about its meaning. If you have taken biology, you have heard it. Looking more closely at what these tiny parts of our cells do makes them seem remarkable. Moving, thinking, and even breathing would be impossible without them.`;
 function maskWithPlan(candidate, plan) {
   for (const { marker, text } of plan.values) {
@@ -307,6 +311,15 @@ test('latest live Qwen output cannot evade structural retry with duplicate punct
   assert.equal(structure.outputSentences, 5);
   const normalized = advanced.normalizeModelOutput(plan.masked, shallow, plan.values);
   assert.equal(advanced.restoreProtected(normalized, plan), shallowDuplicatePeriod.replace('"**.', '"**'));
+});
+
+test('live high-difference sentence-for-sentence output gets another pass before a full rewrite is accepted', async () => {
+  const plan = advanced.protectForModel(mitochondriaCase.source, { ...settings, protectedTerms: mitochondriaCase.protectedTerms });
+  const fixture = modelFixture((_request, number) => maskWithPlan(number === 1 ? shallowHighDifference : restructuredMitochondria, plan));
+  const result = await fixture.run(mitochondriaCase.source, { settings: { ...settings, protectedTerms: mitochondriaCase.protectedTerms } });
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.text, restructuredMitochondria);
+  assert.equal(result.quality.retriedSections, 1);
 });
 
 for (const emphasis of ['', '**', '_']) {
@@ -443,7 +456,7 @@ for (const example of documentCases) {
     const reconstructed = sections.map(section => section.text).join('');
     assert.equal(reconstructed, plan.masked);
     assert.equal(advanced.restoreProtected(reconstructed, plan), example.source);
-    assert.ok(plan.values.length > 0);
+    assert.equal(plan.values.length > 0, example.id !== 'technology-essay-no-digits');
     assert.ok(sections.filter(section => section.editable).length > 1);
     assert.doesNotThrow(() => advanced.verifyMarkers(plan.masked, reconstructed));
     assert.equal(advanced.shouldRetryRewrite(plan.masked, plan.masked, 'deep'), true);
@@ -455,11 +468,12 @@ test('an unchanged draft receives one targeted retry and returns the stronger co
   const fixture = modelFixture((request, number) => number === 1 ? userSegment(request) : substantialRewrite);
   const result = await fixture.run(longSource, { onProgress: (...event) => progress.push(event) });
   assert.equal(fixture.requests.length, 2);
-  assert.equal(fixture.resetCalls, 2, 'Each independent attempt starts with an empty model conversation.');
+  assert.equal(fixture.resetCalls, 0, 'Complete message lists let the engine reset conversations without redundant worker calls.');
   assert.ok(fixture.requests.every(request => request.model === browserModels[0].id));
   assert.equal(result.text, substantialRewrite);
   assert.equal(result.quality.retriedSections, 1);
   assert.equal(result.quality.weakSections, 0);
+  assert.equal(result.quality.meetsRequestedDepth, true);
   assert.ok(result.quality.changedPercent >= 25);
   assert.notEqual(fixture.requests[0].messages[0].content, fixture.requests[1].messages[0].content);
   assert.ok(progress.length > 0);
@@ -471,16 +485,17 @@ test('repeated unchanged output is bounded to one retry and rejected instead of 
   assert.equal(fixture.requests.length, 2);
 });
 
-test('a malformed retry preserves the valid first draft instead of losing protected facts', async () => {
-  const source = longSource + ' The report includes 42 participants.';
+test('a malformed retry preserves a first draft that meets the requested Balanced depth', async () => {
+  const source = longSource + ' The report includes 42 participants. Each finding was discussed with the team afterward.';
   const fixture = modelFixture((request, number) => number === 1
     ? userSegment(request).replace('carefully', 'closely').replace('available', 'collected')
     : substantialRewrite + ' The report includes participants.');
-  const result = await fixture.run(source);
+  const result = await fixture.run(source, { preferences: { ...preferences, rewriteStyle: 'balanced' } });
   assert.equal(fixture.requests.length, 2);
   assert.equal(result.text, source.replace('carefully', 'closely').replace('available', 'collected'));
   assert.equal(result.quality.retriedSections, 1);
   assert.equal(result.quality.weakSections, 1);
+  assert.equal(result.quality.meetsRequestedDepth, true);
 });
 
 test('balanced mode accepts meaningful light edits without the deep mode retry', async () => {
@@ -489,14 +504,39 @@ test('balanced mode accepts meaningful light edits without the deep mode retry',
   assert.equal(fixture.requests.length, 1);
   assert.equal(result.quality.retriedSections, 0);
   assert.equal(result.quality.weakSections, 0);
+  assert.equal(result.quality.meetsRequestedDepth, true);
 });
 
-test('single-pass mode saves a valid weak draft without spending another model call', async () => {
+test('single-pass Deep mode returns a valid limited revision with an explicit depth warning', async () => {
   const fixture = modelFixture(request => userSegment(request).replace('carefully', 'closely').replace('available', 'collected'));
   const result = await fixture.run(longSource, { preferences: { ...preferences, retryMode: 'off' } });
   assert.equal(fixture.requests.length, 1);
   assert.equal(result.text, longSource.replace('carefully', 'closely').replace('available', 'collected'));
+  assert.equal(result.quality.meetsRequestedDepth, false);
+  assert.equal(result.quality.weakSections, 1);
   assert.equal(result.quality.retriedSections, 0);
+});
+
+test('two valid shallow attempts retain the stronger first revision without claiming full depth', async () => {
+  const stronger = longSource.replace('carefully', 'closely').replace('available', 'collected');
+  const weaker = longSource.replace('carefully', 'closely');
+  const fixture = modelFixture((_request, number) => number === 1 ? stronger : weaker);
+  const result = await fixture.run(longSource);
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.text, stronger);
+  assert.equal(result.quality.meetsRequestedDepth, false);
+  assert.equal(result.quality.retriedSections, 1);
+  assert.equal(result.quality.weakSections, 1);
+});
+
+test('high wording change still carries a limited-revision flag when sentence frames remain copied', async () => {
+  const plan = advanced.protectForModel(mitochondriaCase.source, { ...settings, protectedTerms: mitochondriaCase.protectedTerms });
+  const fixture = modelFixture(() => maskWithPlan(shallowHighDifference, plan));
+  const result = await fixture.run(mitochondriaCase.source, { settings: { ...settings, protectedTerms: mitochondriaCase.protectedTerms } });
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.text, shallowHighDifference);
+  assert.ok(result.quality.changedPercent >= 45);
+  assert.equal(result.quality.meetsRequestedDepth, false);
   assert.equal(result.quality.weakSections, 1);
 });
 
@@ -528,14 +568,54 @@ test('tiny unchanged selections remain valid because they lack enough editable p
   assert.equal(fixture.requests.length, 1);
 });
 
-test('final quality evaluates the aggregate rewrite rather than rejecting every unchanged paragraph', async () => {
-  const source = longSource + '\n\n' + longSource;
-  const fixture = modelFixture((request, number) => number <= 2 ? userSegment(request) : substantialRewrite);
+test('final passage quality permits one unchanged technical sentence within a substantial rewrite', async () => {
+  const technical = 'Quantum coherence describes a stable phase relationship between components of a system.';
+  const source = `${technical}\n\n${longSource} Further analysis helped them understand how the local concerns related to those findings.`;
+  const candidate = `After carefully weighing the available evidence, the researchers explained to local residents why the results mattered. They then examined those results more closely to understand their connection to the community's concerns.\n\n${technical}`;
+  const fixture = modelFixture(() => candidate);
   const result = await fixture.run(source);
-  assert.equal(fixture.requests.length, 3);
-  assert.equal(result.text, longSource + '\n\n' + substantialRewrite);
-  assert.ok(result.quality.changedPercent >= 5);
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(result.text, candidate);
+  assert.ok(result.quality.changedPercent >= 25);
+  assert.equal(result.quality.weakSections, 0);
+});
+
+test('adjacent short paragraphs are sent together for one coherent passage rewrite', async () => {
+  const source = longSource + '\n\nThe local community wanted clear explanations about what these findings meant.';
+  const candidate = substantialRewrite + '\n\nResidents wanted to understand the significance of these results in straightforward terms.';
+  const fixture = modelFixture(request => {
+    assert.equal(userSegment(request), source);
+    return candidate;
+  });
+  const result = await fixture.run(source);
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(result.sections, 1);
+  assert.equal(result.text, candidate);
+});
+
+test('grouped generation restores source CRLF after one recovery from collapsed paragraphs', async () => {
+  const source = longSource + '\r\n \r\nThe local community wanted clear explanations about what these findings meant.';
+  const candidate = substantialRewrite + '\n\nResidents wanted to understand the significance of these results in straightforward terms.';
+  const fixture = modelFixture((request, number) => number === 1 ? candidate.replace('\n\n', ' ') : candidate);
+  const result = await fixture.run(source);
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.sections, 1);
+  assert.equal(result.text, candidate.replace('\n\n', '\r\n \r\n'));
+  assert.equal(result.quality.retriedSections, 1);
+});
+
+test('a malformed retry preserves a valid limited revision with its original protected facts', async () => {
+  const source = longSource + ' The report includes 42 participants.';
+  const fixture = modelFixture((request, number) => number === 1
+    ? userSegment(request).replace('carefully', 'closely').replace('available', 'collected')
+    : substantialRewrite + ' The report includes participants.');
+  const result = await fixture.run(source);
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.text, source.replace('carefully', 'closely').replace('available', 'collected'));
+  assert.equal(result.quality.meetsRequestedDepth, false);
+  assert.equal(result.quality.retriedSections, 1);
   assert.equal(result.quality.weakSections, 1);
+  assert.match(result.text, /42 participants/);
 });
 
 test('single-pass mode still rejects factual damage and makes no automatic recovery call', async () => {
@@ -552,6 +632,7 @@ test('strong same-opening rewrites finish in one inference call under automatic 
   assert.equal(result.text, rebuilt);
   assert.equal(result.quality.retriedSections, 0);
   assert.equal(result.quality.weakSections, 0);
+  assert.equal(result.quality.meetsRequestedDepth, true);
 });
 
 test('a model preface is cleaned before returning a valid rewritten document', async () => {
@@ -646,6 +727,46 @@ test('two attempts that drop a protected amount reject the whole rewrite', async
   const fixture = modelFixture(() => substantialRewrite);
   await assert.rejects(fixture.run(`${longSource} There were 42 participants.`), /protected content/i);
   assert.equal(fixture.requests.length, 2);
+});
+
+test('the user technology essay recovers exact plain headings without permitting new numeric facts', () => {
+  const source = documentCases.find(example => example.id === 'technology-essay-no-digits').source;
+  assert.doesNotMatch(source, /\p{N}/u);
+  const headings = ['Introduction', 'The Benefits of Digital Integration', 'Challenges and Drawbacks', 'Conclusion'];
+  let numbered = source;
+  headings.forEach((heading, index) => { numbered = numbered.replace(`\n${heading}\n`, `\n${index + 1}. ${heading}\n`); });
+  const normalized = advanced.normalizeModelOutput(source, numbered);
+  assert.equal(normalized, source);
+  assert.doesNotThrow(() => advanced.assertComplete(source, normalized, 'stop'));
+});
+
+test('an exact plain heading survives added model numbering without an unnecessary retry', async () => {
+  const source = `Introduction\n${longSource}`;
+  const fixture = modelFixture(() => `1. Introduction\n${substantialRewrite}`);
+  const result = await fixture.run(source);
+  assert.equal(result.text, `Introduction\n${substantialRewrite}`);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('a new year triggers one targeted correction instead of the generic structure retry', async () => {
+  const fixture = modelFixture((request, number) => {
+    if (number === 1) return `${substantialRewrite} The report appeared in 2024.`;
+    assert.match(userMessage(request), /No new digits or years/);
+    assert.match(userMessage(request), /without numbering/);
+    assert.doesNotMatch(userMessage(request), /2024/);
+    return substantialRewrite;
+  });
+  const result = await fixture.run(longSource);
+  assert.equal(result.text, substantialRewrite);
+  assert.equal(fixture.requests.length, 2);
+  assert.equal(result.quality.retriedSections, 1);
+});
+
+test('repeated invented numbers still reject the result after one targeted retry', async () => {
+  const fixture = modelFixture(() => `${substantialRewrite} There were 19 participants.`);
+  await assert.rejects(fixture.run(longSource), { code: 'unexpected-number' });
+  assert.equal(fixture.requests.length, 2);
+  assert.match(userMessage(fixture.requests[1]), /No new digits or years/);
 });
 
 test('a first draft validation failure gets one repair attempt that retains protected facts', async () => {
