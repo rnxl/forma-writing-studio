@@ -2,6 +2,28 @@
 
 A free, browser-based writing studio with a compact charcoal workspace. Rewriting runs on the user's device; there are no subscriptions, ads, or cloud inference calls.
 
+## Run or host the website
+
+The root `index.html` is the browser entry point. `main.tsx` starts the editor, `app/globals.css` supplies its styles, and `public/favicon.svg` supplies the icon. The `build/` folder contains Sites tooling, not a ready-to-host website.
+
+With Node 22.13+ and pnpm 11.25 installed:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev:static
+```
+
+Open the localhost URL printed by Vite. To create ordinary HTML, CSS, and JavaScript files for a static host:
+
+```sh
+pnpm build:static
+pnpm preview:static
+```
+
+Upload the **contents of `static-dist/`**, including `index.html`, `favicon.svg`, and the complete `assets/` folder, to your host. Relative asset paths support hosting in a subdirectory. No Node server, API key, or cloud inference is needed in production. The Qwen worker and runtime remain separate files and load on demand; model weights download only when requested in the app.
+
+Serve through HTTPS or localhost. Opening the source HTML with `file://` does not compile TypeScript, and browser modules and WebGPU require a proper web origin. The static build reuses the same editor and rewriting code as the Sites version.
+
 ## Current functionality
 
 - Browser AI rewriting by default, with an explicit Quick cleanup mode for limited phrase edits.
